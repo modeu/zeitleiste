@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zeitleiste</title>
+<style>
+:root{--bg:#15171c;--panel:#1f232b;--ink:#f1ede4;--mut:#98a0ad;--ok:#8fd6a0;--bad:#f08a7e;--line:#343a46}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+main{max-width:560px;margin:0 auto;padding:24px 0 48px}
+h1{font:700 2.1rem/1.1 Georgia,"Times New Roman",serif;margin:0 0 8px}
+h2{font:700 1.2rem Georgia,serif;margin:22px 0 6px}
+p{margin:.5em 0}
+.mut{color:var(--mut);font-size:.9rem}
+button,select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 16px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button.main{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #fff;outline-offset:2px}
+input,textarea{font:inherit;width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);margin:6px 0 12px}
+.row{display:grid;grid-template-columns:70px 1fr 1fr;gap:6px}
+.row input{margin:0;padding:8px}
+.row .n{grid-column:1/4}
+.chk{display:flex;gap:10px;align-items:center;margin:8px 0}.chk input{width:auto;margin:0}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.bar span{padding:4px 12px;border-radius:99px;border:1px solid var(--line);color:var(--mut);font-size:.9rem}
+.bar span.on{color:var(--bg);background:var(--ink);border-color:var(--ink)}
+.now,.rev{background:var(--panel);border-radius:14px;padding:16px;margin-bottom:14px}
+.now{display:flex;align-items:center;gap:18px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.disc{flex:none;width:76px;height:76px;border-radius:50%;background:radial-gradient(circle,#e8c15a 0 13%,#111 14% 100%),repeating-radial-gradient(circle,#111 0 3px,#222 4px 5px);animation:spin 3s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.disc{animation:none}}
+.rev{border:2px solid}.rev.ok{border-color:var(--ok)}.rev.bad{border-color:var(--bad)}
+.rev .yr{font:700 2.4rem/1 Georgia,serif}
+.tl{display:flex;flex-direction:column;gap:6px;margin-top:14px}
+.card{border-radius:12px;padding:12px 16px;display:flex;align-items:baseline;gap:16px}
+.card .y{font:700 1.9rem/1 Georgia,serif;min-width:4.2ch}
+.card small{display:block;opacity:.8}
+.card.q{background:none;border:2px solid var(--ink);padding:8px 16px}
+.slot{background:none;border:1.5px dashed var(--mut);color:var(--ink);padding:14px 8px;font-size:.95rem}
+.ax{color:var(--mut);font-size:.85rem;text-align:center;padding:2px 0}
+.slot:hover{border-color:var(--ink);color:var(--ink)}
+.err{color:var(--bad)}
+a{color:var(--mut)}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const WIN_CARDS = 10;
+const BASE = "https://api.spotify.com/v1";
+const REDIRECT = location.origin + location.pathname;
+const SCOPES = "user-modify-playback-state user-read-playback-state playlist-read-private playlist-read-collaborative";
+const app = document.getElementById("app");
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const hue = y => ((y - 1950) / 10 * 47 + 20 + 3600) % 360;
+const fits = (L, i, s) => (i === 0 || L[i - 1].year <= s.year) && (i === L.length || s.year <= L[i].year);
+const sortedPos = (L, s) => { let i = 0; while (i < L.length && L[i].year <= s.year) i++; return i; };
+let CLIENT_ID = "bfe4ca40a99a46808fbba3a8bb13cde6";           // oder beim ersten Start in der App eintragen
+CLIENT_ID = localStorage.getItem("cid") || CLIENT_ID;
+let SONGS = JSON.parse(localStorage.getItem("songs") || "[]");
+const saveSongs = () => localStorage.setItem("songs", JSON.stringify(SONGS));
+let g = null, notice = "";
+
+/* ---------- Spotify-Login (PKCE) ---------- */
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function login() {
+  if (!window.isSecureContext || !crypto.subtle) { alert("Der Spotify-Login braucht eine HTTPS-Adresse. Diese Seite läuft über " + location.origin + ". Starte das Hosting mit HTTPS, zum Beispiel über Tailscale Funnel, und öffne die Seite darüber."); return; }
+  const cid = $("#cid"); if (cid && cid.value.trim()) { CLIENT_ID = cid.value.trim(); localStorage.setItem("cid", CLIENT_ID); }
+  const v = b64(crypto.getRandomValues(new Uint8Array(64)));
+  localStorage.setItem("verifier", v);
+  const c = b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)));
+  location.href = "https://accounts.spotify.com/authorize?" + new URLSearchParams({
+    client_id: CLIENT_ID, response_type: "code", redirect_uri: REDIRECT, scope: SCOPES, code_challenge_method: "S256", code_challenge: c });
+}
+async function tokenReq(body) {
+  const r = await fetch("https://accounts.spotify.com/api/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: CLIENT_ID, ...body }) });
+  if (!r.ok) throw new Error("Spotify-Login fehlgeschlagen. Prüfe Client-ID und Redirect-URI.");
+  const t = await r.json(), old = JSON.parse(localStorage.getItem("tok") || "{}");
+  localStorage.setItem("tok", JSON.stringify({ a: t.access_token, r: t.refresh_token || old.r, e: Date.now() + t.expires_in * 1000 - 60000 }));
+}
+async function token() {
+  let t = JSON.parse(localStorage.getItem("tok") || "null");
+  if (!t) return null;
+  if (Date.now() > t.e) {
+    try { await tokenReq({ grant_type: "refresh_token", refresh_token: t.r }); } catch { localStorage.removeItem("tok"); return null; }
+    t = JSON.parse(localStorage.getItem("tok"));
+  }
+  return t.a;
+}
+function logout() { localStorage.removeItem("tok"); showLogin(); }
+async function api(path, opt = {}) {
+  return fetch(path.startsWith("http") ? path : BASE + path, { ...opt, headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json" } });
+}
+
+/* ---------- Playlist-Import ---------- */
+function setMsg(t) { const m = $("#msg"); if (m) m.textContent = t; }
+async function importPl() {
+  const u = $("#pl").value, m = u.match(/playlist[\/:]([A-Za-z0-9]+)/), id = m ? m[1] : u.trim();
+  if (!id) return;
+  setMsg("Lade Playlist …");
+  let url = `/playlists/${id}/items?limit=50`, add = [];
+  while (url) {
+    const r = await api(url);
+    if (!r.ok) return setMsg(r.status === 401 || r.status === 403
+      ? "Kein Zugriff. Melde dich unten ab und neu bei Spotify an (neue Berechtigungen) und prüfe die Sichtbarkeit der Playlist."
+      : "Playlist nicht gefunden (Fehler " + r.status + ").");
+    const d = await r.json();
+    for (const x of d.items || []) {
+      const t = x.item || x.track;
+      if (!t || t.is_local || t.type !== "track" || SONGS.some(s => s.id === t.id) || add.some(s => s.id === t.id)) continue;
+      add.push({ id: t.id, title: t.name, artist: t.artists.map(a => a.name).join(", "), year: +(t.album?.release_date || "").slice(0, 4) || 0, note: "" });
+    }
+    url = d.next;
+  }
+  SONGS = SONGS.concat(add); saveSongs(); showSetup();
+  setMsg(add.length + " Songs importiert. Bitte die Jahre prüfen: Spotify nennt oft das Jahr einer Neuauflage.");
+}
+const edit = (i, k, v) => { SONGS[i][k] = k === "year" ? +v || 0 : v; saveSongs(); };
+const del = i => { SONGS.splice(i, 1); saveSongs(); showSetup(); };
+function loadJson() { try { const a = JSON.parse($("#json").value); if (Array.isArray(a)) { SONGS = a; saveSongs(); showSetup(); setMsg("Songliste geladen."); } } catch { setMsg("Das ist keine gültige Songliste."); } }
+
+/* ---------- Wiedergabe über die Spotify-App ---------- */
+async function play(song) {
+  notice = "";
+  const body = JSON.stringify({ uris: ["spotify:track:" + song.id] });
+  try {
+    let r = await api("/me/player/play", { method: "PUT", body });
+    if (r.status === 404) {
+      const d = await (await api("/me/player/devices")).json();
+      if (d.devices && d.devices[0]) r = await api("/me/player/play?device_id=" + d.devices[0].id, { method: "PUT", body });
+    }
+    if (r.status === 403) notice = "Wiedergabe nicht erlaubt. Für die Steuerung ist Spotify Premium nötig.";
+    else if (!r.ok) notice = "Kein Gerät gefunden. Öffne die Spotify-App, starte dort kurz einen beliebigen Song und tippe dann auf „Nochmal abspielen“.";
+  } catch { notice = "Keine Verbindung zu Spotify."; }
+  if (g) render();
+}
+
+/* ---------- Bildschirme ---------- */
+function showLogin() {
+  const ph = CLIENT_ID.startsWith("DEINE");
+  app.innerHTML = `<h1>Zeitleiste</h1><p>Hör den Song, sortiere ihn in deine Zeitleiste ein und rate das Erscheinungsjahr.</p>
+  ${ph ? '<label>Spotify-Client-ID<input id="cid" placeholder="aus dem Spotify-Dashboard"></label>' : ""}
+  <p><button class="main" onclick="login()">Mit Spotify verbinden</button></p>
+  <p class="mut">Redirect-URI für das Spotify-Dashboard: <b>${esc(REDIRECT)}</b></p>`;
+}
+function showSetup() {
+  g = null;
+  const rows = SONGS.map((s, i) => `<div class="row"><input type="number" value="${s.year || ""}" placeholder="Jahr" aria-label="Jahr" oninput="edit(${i},'year',this.value)" style="${s.year ? "" : "border-color:var(--bad)"}">
+    <input value="${esc(s.title)}" aria-label="Titel" oninput="edit(${i},'title',this.value)"><input value="${esc(s.artist)}" aria-label="Interpret" oninput="edit(${i},'artist',this.value)">
+    <input class="n" value="${esc(s.note)}" placeholder="Erinnerung dazu (optional)" oninput="edit(${i},'note',this.value)"><button class="n" onclick="del(${i})">Entfernen</button></div><hr style="border-color:var(--line)">`).join("");
+  app.innerHTML = `<h1>Zeitleiste</h1><p id="msg" class="mut"></p>
+  <h2>Songs</h2><p class="mut">${SONGS.length} Songs, ${SONGS.filter(s => s.year).length} davon mit Jahr.</p>
+  <input id="pl" placeholder="Spotify-Playlist-Link einfügen"><button onclick="importPl()">Playlist importieren</button>
+  <details><summary>Songs bearbeiten</summary>${rows || '<p class="mut">Noch keine Songs.</p>'}</details>
+  <details><summary>Songliste als Text sichern oder laden</summary><textarea id="json" rows="5">${esc(JSON.stringify(SONGS))}</textarea><button onclick="loadJson()">Text laden</button> <button onclick="dl()">Als songs.json herunterladen</button></details>
+  <h2>Spiel</h2>
+  <label>Spielernamen, mit Komma getrennt<input id="names" value="Spieler 1, Spieler 2"></label>
+  <label>Schwierigkeit<br><select id="mode"><option value="original">Original: Jahr raten</option><option value="pro">Pro: zusätzlich Titel und Interpret nennen</option><option value="expert">Expert: zusätzlich genaues Jahr nennen</option></select></label>
+  <div class="chk"><input type="checkbox" id="tk" checked><label for="tk">Mit Hitster-Tokens spielen (bei Original optional)</label></div>
+  <p><button class="main" onclick="start()">Spiel starten</button></p>
+  <p><a href="#" onclick="logout();return false">Von Spotify abmelden</a></p>`;
+}
+
+/* ---------- Spielregeln ---------- */
+function start() {
+  const names = $("#names").value.split(",").map(s => s.trim()).filter(Boolean);
+  const pool = SONGS.filter(s => s.year > 0), mode = $("#mode").value, tk = mode !== "original" || $("#tk").checked;
+  if (!names.length || pool.length < names.length + 3) return setMsg("Zu wenige Songs mit Jahr für diese Spielerzahl.");
+  const tok = !tk ? 0 : mode === "pro" ? 5 : mode === "expert" ? 3 : 2, deck = shuffle(pool);
+  g = { mode, tk, earn: mode === "original" && tk, p: names.map(n => ({ name: n, line: [deck.pop()], tok })), t: 0, deck, win: null };
+  draw();
+}
+function draw() {
+  if (!g.deck.length) { g.win = [...g.p].sort((a, b) => b.line.length - a.line.length)[0]; return render(); }
+  Object.assign(g, { cur: g.deck.pop(), phase: "start", pos: null, ch: [], rec: -1 }); notice = ""; render();
+}
+function endTurn(P) { if (P.line.length >= WIN_CARDS) { g.win = P; return render(); } g.t = (g.t + 1) % g.p.length; draw(); }
+const listen = () => { g.phase = "place"; render(); play(g.cur); };
+const skip = () => { g.p[g.t].tok--; draw(); };
+function buy() { const P = g.p[g.t]; P.tok -= 3; P.line.splice(sortedPos(P.line, g.cur), 0, g.cur); endTurn(P); }
+const place = i => { g.pos = i; g.phase = "challenge"; render(); };
+function challenge(i) {
+  const c = +$("#who").value;
+  if (i === g.pos || g.ch.some(x => x.pos === i || x.pl === c)) return;
+  g.ch.push({ pl: c, pos: i }); render();
+}
+function reveal() {
+  const L = g.p[g.t].line, s = g.cur, ok = fits(L, g.pos, s);
+  const win = ok ? null : g.ch.find(c => fits(L, c.pos, s));
+  g.rec = ok ? g.t : win ? win.pl : -1; g.ok = ok; g.phase = "reveal"; render();
+}
+function next() {
+  const A = g.p[g.t], s = g.cur, named = $("#nm")?.checked, exact = $("#ex")?.checked;
+  const allowed = g.mode === "original" || (named && (g.mode !== "expert" || exact));
+  g.ch.forEach(c => { if (c.pl !== g.rec) g.p[c.pl].tok = Math.max(0, g.p[c.pl].tok - 1); });
+  if (g.earn && named && A.tok < 5) A.tok++;
+  if (g.rec >= 0 && allowed) {
+    const R = g.p[g.rec]; R.line.splice(sortedPos(R.line, s), 0, s);
+    if (R.line.length >= WIN_CARDS) { g.win = R; return render(); }
+  }
+  g.t = (g.t + 1) % g.p.length; draw();
+}
+
+/* ---------- Darstellung ---------- */
+const card = s => `<div class="card" style="background:hsl(${hue(s.year)} 38% 26%)"><span class="y">${s.year}</span><span>${esc(s.title)}<small>${esc(s.artist)}</small></span></div>`;
+function render() {
+  if (g.win) { app.innerHTML = `<h1>${esc(g.win.name)} gewinnt!</h1><div class="tl">${g.win.line.map(card).join("")}</div><p><button class="main" onclick="showSetup()">Neue Runde</button></p>`; return; }
+  const A = g.p[g.t], L = A.line, ph = g.phase, s = g.cur;
+  const free = g.p.map((q, i) => i).filter(i => i !== g.t && g.p[i].tok > 0 && !g.ch.some(c => c.pl === i));
+  let h = `<div class="bar">${g.p.map((q, i) => `<span class="${i === g.t ? "on" : ""}">${esc(q.name)}: ${q.line.length}${g.tk ? " · " + q.tok + " Token" : ""}</span>`).join("")}</div>`;
+  if (ph === "start") h += `<div class="now"><div class="disc"></div><div><b>${esc(A.name)} ist dran</b><div class="btns"><button class="main" onclick="listen()">Song abspielen</button>
+    <button onclick="skip()" ${A.tok < 1 ? "disabled" : ""}>Überspringen (1 Token)</button><button onclick="buy()" ${A.tok < 3 ? "disabled" : ""}>Karte kaufen (3 Token)</button></div>
+    <p class="mut">Token-Aktionen gehen nur vor dem Anhören.</p></div></div>`;
+  if (ph === "place") h += `<div class="now"><div class="disc"></div><div><b>${esc(A.name)}: Wohin gehört der Song?</b><div class="btns"><button onclick="play(g.cur)">Nochmal abspielen</button></div></div></div>`;
+  if (ph === "challenge") h += `<div class="rev"><b>Einspruch (HITSTER)?</b><p class="mut">Wer glaubt, dass die Karte falsch liegt, wählt sich und eine andere Stelle. Das kostet 1 Token. Wer richtig liegt, bekommt die Karte und behält den Token.</p>
+    ${free.length && g.tk ? `<select id="who" aria-label="Wer widerspricht">${free.map(i => `<option value="${i}">${esc(g.p[i].name)}</option>`).join("")}</select>` : '<p class="mut">Niemand kann widersprechen.</p>'}
+    <div class="btns"><button class="main" onclick="reveal()">Karte aufdecken</button></div></div>`;
+  if (ph === "reveal") {
+    const rec = g.rec >= 0 ? g.p[g.rec].name : null;
+    h += `<div class="rev ${g.ok ? "ok" : "bad"}"><b>${g.ok ? esc(A.name) + " lag richtig." : rec ? esc(rec) + " stiehlt die Karte." : "Niemand lag richtig, die Karte fällt weg."}</b>
+    <p><span class="yr">${s.year}</span></p><p>${esc(s.title)}, ${esc(s.artist)}</p>${s.note ? `<p class="mut">${esc(s.note)}</p>` : ""}
+    ${g.mode !== "original" || g.earn ? `<div class="chk"><input type="checkbox" id="nm"><label for="nm">${esc(A.name)} hat Titel und Interpret genannt${g.earn ? " (+1 Token)" : ""}</label></div>` : ""}
+    ${g.mode === "expert" ? '<div class="chk"><input type="checkbox" id="ex"><label for="ex">Das genaue Jahr wurde genannt</label></div>' : ""}
+    ${g.mode !== "original" ? '<p class="mut">Ohne diese Angaben bleibt die Karte nicht liegen.</p>' : ""}<div class="btns"><button class="main" onclick="next()">Weiter</button></div></div>`;
+  }
+  if (notice) h += `<p class="err">${esc(notice)}</p>`;
+  const slotLabel = i => i === 0 ? `Früher als ${L[0].year}` : i === L.length ? `Später als ${L[L.length - 1].year}` : `Zwischen ${L[i - 1].year} und ${L[i].year}`;
+  h += `<div class="tl"><div class="ax">↑ Früher</div>`;
+  for (let i = 0; i <= L.length; i++) {
+    const c = g.ch && g.ch.find(x => x.pos === i);
+    if (ph === "place") h += `<button class="slot" onclick="place(${i})">${slotLabel(i)}</button>`;
+    else if (i === g.pos && ph !== "start") h += `<div class="card q">Tipp von ${esc(A.name)}</div>`;
+    else if (c) h += `<div class="card q">Einspruch von ${esc(g.p[c.pl].name)}</div>`;
+    else if (ph === "challenge" && free.length && g.tk) h += `<button class="slot" onclick="challenge(${i})">Einspruch: ${slotLabel(i)}</button>`;
+    if (i < L.length) h += card(L[i]);
+  }
+  app.innerHTML = h + `<div class="ax">↓ Später</div></div>`;
+}
+
+/* ---------- songs.json vom Server ---------- */
+const hash = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 ^ t.charCodeAt(i)) >>> 0; return String(h); };
+async function loadServerSongs() {
+  try {
+    const r = await fetch("songs.json", { cache: "no-cache" });
+    if (!r.ok) return;
+    const txt = await r.text(), a = JSON.parse(txt), h = hash(txt);
+    if (!Array.isArray(a) || !a.length) return;
+    if (localStorage.getItem("songsHash") !== h) { SONGS = a; saveSongs(); localStorage.setItem("songsHash", h); }
+  } catch { /* keine songs.json vorhanden: lokale Liste bleibt */ }
+}
+function dl() {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(SONGS, null, 1)], { type: "application/json" }));
+  const a = document.createElement("a"); a.href = url; a.download = "songs.json"; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* ---------- Start ---------- */
+(async () => {
+  await loadServerSongs();
+  const p = new URLSearchParams(location.search);
+  if (p.get("code")) {
+    try { await tokenReq({ grant_type: "authorization_code", code: p.get("code"), redirect_uri: REDIRECT, code_verifier: localStorage.getItem("verifier") }); }
+    catch (e) { history.replaceState({}, "", location.pathname); showLogin(); app.insertAdjacentHTML("beforeend", `<p class="err">${esc(e.message)}</p>`); return; }
+    history.replaceState({}, "", location.pathname);
+  }
+  (await token()) ? showSetup() : showLogin();
+})();
+</script>
+</body>
+</html>
